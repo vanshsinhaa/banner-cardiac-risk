@@ -142,3 +142,50 @@ def compute_t_wave_metrics(
 
     rr_ms = next((t["rr_ms"] for t in (t_waves or {}).values() if t.get("rr_ms") is not None), None)
     return {"leads": per_lead, "qtc_ms": summary_qtc_ms(per_lead), "rr_ms": rr_ms}
+
+
+# --- Response ---------------------------------------------------------------
+# Names used in the service's JSON response, which uses camelCase like the rest of it.
+RESPONSE_NAMES = {
+    "t_wave_area_mv_ms": "tWaveAreaMvMs",
+    "j_point_to_t_end_ms": "jPointToTEndMs",
+    "qt_ms": "qtMs",
+    "qtc_ms": "qtcMs",
+}
+
+
+# Decimal places in the response. The calculations keep full precision; the values are
+# only accurate to a few ms (about 2 ms per sample, plus digitizing error), so more
+# digits would suggest precision that is not there. Times are reported in whole ms, as
+# QT and QTc are clinically.
+RESPONSE_DECIMALS = {"t_wave_area_mv_ms": 1, "j_point_to_t_end_ms": 0, "qt_ms": 0, "qtc_ms": 0, "rr_ms": 0}
+
+
+def rounded(key: str, value: float | None) -> float | int | None:
+    """Rounds a value for the response; None stays None."""
+    if value is None:
+        return None
+    decimals = RESPONSE_DECIMALS[key]
+    return round(value) if decimals == 0 else round(value, decimals)
+
+
+def to_response(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Converts compute_t_wave_metrics' result to the shape returned by /digitize.
+
+    Only the calculated values (and why any are missing) are returned, not the median
+    beats or other T-wave internals. Values are rounded (see RESPONSE_DECIMALS).
+    """
+    leads = {
+        name: {
+            **{RESPONSE_NAMES[key]: rounded(key, lead[key]) for key in RESPONSE_NAMES},
+            "missing": {RESPONSE_NAMES[key]: reason for key, reason in lead["missing"].items()},
+        }
+        for name, lead in metrics["leads"].items()
+    }
+    return {
+        "qtcMs": rounded("qtc_ms", metrics["qtc_ms"]),
+        "rrMs": rounded("rr_ms", metrics["rr_ms"]),
+        "qtcFormula": "bazett",
+        "qtcSummary": "median_of_leads",
+        "leads": leads,
+    }

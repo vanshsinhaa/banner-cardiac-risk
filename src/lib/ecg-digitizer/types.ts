@@ -22,6 +22,20 @@ export interface EcgDigitizationResult {
   samplingRateHz: number;
   units: "mV";
   requiresReview?: boolean;
+  // Measurements from the digitizer service's T-wave step; null values could not be calculated.
+  tWaveMetrics?: {
+    qtcMs: number | null;
+    rrMs: number | null;
+    qtcFormula: string;
+    qtcSummary: string;
+    leads: Record<string, {
+      tWaveAreaMvMs: number | null;
+      jPointToTEndMs: number | null;
+      qtMs: number | null;
+      qtcMs: number | null;
+      missing: Record<string, string>;
+    }>;
+  } | null;
   leadVerification?: { status: string; reason?: string; leads: Record<string, { status: string; reason?: string; observedLabels?: string[] }> };
   modelRecognition?: { status: string; leads: string[] };
   recognition?: { leads: Record<string, { status: string; label: string | null }> };

@@ -1,8 +1,9 @@
+import json
 import unittest
 import numpy as np
 from t_wave_metrics import (
     CALCULATION_ERROR, COULD_NOT_CALCULATE, NO_T_WAVE_FOUND, T_WAVE_FINDER_FAILED,
-    compute_t_wave_metrics, j_point_to_t_end_ms, qt_ms, qtc_ms, t_wave_area,
+    compute_t_wave_metrics, j_point_to_t_end_ms, qt_ms, qtc_ms, t_wave_area, to_response,
 )
 
 SAMPLING_RATE = 500  # Hz, so one sample = 2 ms
@@ -108,6 +109,33 @@ class QtAndQtcTests(unittest.TestCase):
         metrics = compute_t_wave_metrics(None, ["I"], SAMPLING_RATE)
         self.assertIsNone(metrics["qtc_ms"])
         self.assertEqual(metrics["leads"]["I"]["missing"]["qtc_ms"], T_WAVE_FINDER_FAILED)
+
+
+class ResponseTests(unittest.TestCase):
+    def test_response_uses_camel_case_and_only_the_calculated_values(self):
+        waves = {"II": dict(make_t_wave(0.4), rr_ms=640.0)}
+        response = to_response(compute_t_wave_metrics(waves, ["I", "II"], SAMPLING_RATE))
+        self.assertEqual(set(response), {"qtcMs", "rrMs", "qtcFormula", "qtcSummary", "leads"})
+        self.assertEqual(response["qtcFormula"], "bazett")
+        self.assertEqual(set(response["leads"]["II"]),
+                         {"tWaveAreaMvMs", "jPointToTEndMs", "qtMs", "qtcMs", "missing"})
+        self.assertNotIn("median_beat", json.dumps(response))
+        self.assertIsNone(response["leads"]["I"]["qtcMs"])
+        self.assertEqual(response["leads"]["I"]["missing"]["qtcMs"], NO_T_WAVE_FOUND)
+
+    def test_response_rounds_times_to_whole_ms_and_area_to_one_decimal(self):
+        waves = {"II": dict(make_t_wave(0.4), t_end_ms=372.6, rr_ms=722.4)}
+        metrics = compute_t_wave_metrics(waves, ["II"], SAMPLING_RATE)
+        lead = to_response(metrics)["leads"]["II"]
+        self.assertEqual(lead["qtMs"], 413)               # 372.6 - (-40) = 412.6
+        self.assertEqual(lead["jPointToTEndMs"], 323)     # 372.6 - 50 = 322.6
+        self.assertEqual(to_response(metrics)["rrMs"], 722)
+        self.assertEqual(lead["tWaveAreaMvMs"], round(metrics["leads"]["II"]["t_wave_area_mv_ms"], 1))
+        self.assertAlmostEqual(metrics["leads"]["II"]["qt_ms"], 412.6)  # full precision internally
+
+    def test_response_is_valid_json(self):
+        response = to_response(compute_t_wave_metrics(None, ["I"], SAMPLING_RATE))
+        self.assertEqual(json.loads(json.dumps(response, allow_nan=False)), response)
 
 
 class MissingMeasurementTests(unittest.TestCase):
