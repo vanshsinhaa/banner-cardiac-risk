@@ -2,7 +2,7 @@ import unittest
 import numpy as np
 from t_wave_metrics import (
     CALCULATION_ERROR, COULD_NOT_CALCULATE, NO_T_WAVE_FOUND, T_WAVE_FINDER_FAILED,
-    compute_t_wave_metrics, j_point_to_t_end_ms, t_wave_area,
+    compute_t_wave_metrics, j_point_to_t_end_ms, qt_ms, qtc_ms, t_wave_area,
 )
 
 SAMPLING_RATE = 500  # Hz, so one sample = 2 ms
@@ -20,7 +20,8 @@ def make_t_wave(amplitude_mv, baseline_mv=0.0, onset_ms=150, offset_ms=350):
     beat[start : end + 1] += amplitude_mv * np.sin(np.linspace(0, np.pi, end - start + 1))
     return {
         "median_beat": beat.tolist(), "r_index": r_index, "baseline_mv": baseline_mv,
-        "qrs_end_ms": 50, "t_onset_ms": onset_ms, "t_offset_ms": offset_ms, "t_end_ms": offset_ms,
+        "qrs_onset_ms": -40, "qrs_end_ms": 50, "t_onset_ms": onset_ms, "t_offset_ms": offset_ms,
+        "t_end_ms": offset_ms, "rr_ms": 1000.0,
     }
 
 
@@ -69,6 +70,44 @@ class JPointToTEndTests(unittest.TestCase):
         self.assertIsNone(lead["j_point_to_t_end_ms"])
         self.assertEqual(lead["missing"]["j_point_to_t_end_ms"], COULD_NOT_CALCULATE)
         self.assertIsNotNone(lead["t_wave_area_mv_ms"])  # the area does not need the T end
+
+
+class QtAndQtcTests(unittest.TestCase):
+    def test_qt_runs_from_qrs_onset_to_the_tangent_t_end(self):
+        self.assertAlmostEqual(qt_ms(dict(make_t_wave(0.4), qrs_onset_ms=-40, t_end_ms=360)), 400)
+
+    def test_qt_without_a_t_end_gives_none(self):
+        self.assertIsNone(qt_ms(dict(make_t_wave(0.4), t_end_ms=None)))
+
+    def test_bazett_formula(self):
+        self.assertAlmostEqual(qtc_ms(400, 1000), 400)  # 60 bpm: no correction
+        self.assertAlmostEqual(qtc_ms(400, 640), 500)   # ~94 bpm: 400 / sqrt(0.64)
+        self.assertAlmostEqual(qtc_ms(400, 1440), 400 / 1.2)  # ~42 bpm
+
+    def test_missing_qt_or_rr_gives_none(self):
+        self.assertIsNone(qtc_ms(None, 1000))
+        self.assertIsNone(qtc_ms(400, None))
+        self.assertIsNone(qtc_ms(400, 0))
+
+    def test_every_lead_gets_its_own_qtc_and_the_ecg_gets_the_median(self):
+        waves = {name: dict(make_t_wave(0.4), t_end_ms=end, rr_ms=640.0)
+                 for name, end in [("I", 360), ("II", 400), ("V1", 600)]}  # V1 is an outlier
+        metrics = compute_t_wave_metrics(waves, ["I", "II", "V1"], SAMPLING_RATE)
+        self.assertAlmostEqual(metrics["leads"]["I"]["qtc_ms"], 400 / 0.8)
+        self.assertAlmostEqual(metrics["leads"]["II"]["qtc_ms"], 440 / 0.8)
+        self.assertAlmostEqual(metrics["qtc_ms"], 440 / 0.8)  # the median ignores the V1 outlier
+        self.assertEqual(metrics["rr_ms"], 640.0)
+
+    def test_no_rr_interval_leaves_qtc_missing_but_keeps_qt(self):
+        lead = compute_t_wave_metrics({"I": dict(make_t_wave(0.4), rr_ms=None)}, ["I"], SAMPLING_RATE)
+        self.assertIsNotNone(lead["leads"]["I"]["qt_ms"])
+        self.assertEqual(lead["leads"]["I"]["missing"]["qtc_ms"], COULD_NOT_CALCULATE)
+        self.assertIsNone(lead["qtc_ms"])
+
+    def test_finder_failure_gives_no_qtc(self):
+        metrics = compute_t_wave_metrics(None, ["I"], SAMPLING_RATE)
+        self.assertIsNone(metrics["qtc_ms"])
+        self.assertEqual(metrics["leads"]["I"]["missing"]["qtc_ms"], T_WAVE_FINDER_FAILED)
 
 
 class MissingMeasurementTests(unittest.TestCase):

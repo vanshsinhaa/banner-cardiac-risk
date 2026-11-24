@@ -432,6 +432,9 @@ def find_t_waves(leads: dict[str, list[float | None]], sampling_rate: float) -> 
             print(f"T-wave analysis failed for lead {name}: {e}")
             continue
         if result is not None:
+            # The RR interval is the same for every lead (one heart rate); it is stored
+            # with each lead so QTc can be calculated per lead. None if it was not measured.
+            result["rr_ms"] = rr_ms
             results[name] = result
     return results
 

@@ -1,7 +1,7 @@
 """Measurements built on the T waves found by t_wave.find_t_waves.
 
-Done: t_wave_area, j_point_to_t_end_ms. The others return None until their
-definitions are settled.
+Per lead: T-wave area, J-point to T end, QT and QTc (Bazett). Per ECG: one QTc,
+the median of the leads' QTc values.
 Each lead's T-wave result (see t_wave.analyze_lead) has:
     median_beat   one averaged beat in mV
     r_index       index of the R peak in median_beat
@@ -9,6 +9,7 @@ Each lead's T-wave result (see t_wave.analyze_lead) has:
                   times in ms relative to the R peak (qrs_end_ms is the J-point,
                   t_end_ms the tangent-method T end, None if not found)
     t_peak_mv, baseline_mv, beats_used
+    rr_ms         the RR interval in ms, the same for every lead (None if not measured)
 """
 
 from typing import Any
@@ -31,11 +32,25 @@ def j_point_to_t_end_ms(t_wave: dict[str, Any]) -> float | None:
 
 
 def qt_ms(t_wave: dict[str, Any]) -> float | None:
-    """QT interval (QRS onset to T end) for one lead, in ms.
+    """QT interval for one lead: QRS onset to the tangent-method T end, in ms.
 
-    TODO: likely t_wave["t_offset_ms"] - t_wave["qrs_onset_ms"].
+    Returns None if no T end was found, or if it does not come after the QRS onset.
     """
-    return None
+    t_end = t_wave["t_end_ms"]
+    if t_end is None:
+        return None
+    duration = t_end - t_wave["qrs_onset_ms"]
+    return float(duration) if duration > 0 else None
+
+
+def qtc_ms(qt: float | None, rr_ms: float | None) -> float | None:
+    """Heart-rate corrected QT with Bazett's formula, in ms: QT / sqrt(RR in seconds).
+
+    Returns None if QT or the RR interval is missing.
+    """
+    if qt is None or rr_ms is None or rr_ms <= 0:
+        return None
+    return float(qt / np.sqrt(rr_ms / 1000))
 
 
 def ms_to_index(t_wave: dict[str, Any], ms: float, sampling_rate: float) -> int:
@@ -63,14 +78,15 @@ def t_wave_area(t_wave: dict[str, Any], sampling_rate: float) -> float | None:
 
 
 # --- Whole-ECG measurements -------------------------------------------------
-def qtc_ms(qt: float, rr_ms: float) -> float | None:
-    """Heart-rate corrected QT, in ms.
+def summary_qtc_ms(per_lead: dict[str, dict[str, Any]]) -> float | None:
+    """One QTc for the whole ECG: the median of the leads' QTc values.
 
-    TODO: choose formula: Bazett QT / sqrt(RR s) or Fridericia QT / cbrt(RR s).
-    rr_ms is computed inside t_wave.find_t_waves but not returned yet; it needs to
-    be exposed before this can be used.
+    The median is used because one badly digitized lead barely moves it. Clinically the
+    longest QT is often used instead; switch to max() once the T-wave detection issues
+    on noisy leads are fixed. Returns None if no lead has a QTc.
     """
-    return None
+    values = [lead["qtc_ms"] for lead in per_lead.values() if lead["qtc_ms"] is not None]
+    return float(np.median(values)) if values else None
 
 
 # Reasons a measurement is None, listed per lead under "missing".
@@ -82,12 +98,14 @@ CALCULATION_ERROR = "calculation_error"        # the measurement raised an error
 
 def measure_lead(t_wave: dict[str, Any], sampling_rate: float) -> dict[str, Any]:
     """Runs every per-lead measurement. A failing measurement is None, never an error."""
+    values: dict[str, Any] = {}
+    # Run in this order: qtc_ms uses the qt_ms value calculated before it.
     measurements = {
         "j_point_to_t_end_ms": lambda: j_point_to_t_end_ms(t_wave),
         "qt_ms": lambda: qt_ms(t_wave),
+        "qtc_ms": lambda: qtc_ms(values["qt_ms"], t_wave.get("rr_ms")),
         "t_wave_area_mv_ms": lambda: t_wave_area(t_wave, sampling_rate),
     }
-    values: dict[str, Any] = {}
     missing: dict[str, str] = {}
     for name, measure in measurements.items():
         try:
@@ -110,7 +128,8 @@ def compute_t_wave_metrics(
     calculated is None (shown as N/A), and "missing" says why.
     t_waves is None when the T-wave finder could not run at all.
 
-    TODO: decide which lead's QT feeds QTc (longest across leads, or lead II / V5).
+    Returns {"leads": per-lead measurements, "qtc_ms": one QTc for the ECG (see
+    summary_qtc_ms), "rr_ms": the RR interval used for QTc}.
     """
     per_lead: dict[str, dict[str, Any]] = {}
     for name in lead_names:
@@ -118,6 +137,8 @@ def compute_t_wave_metrics(
             per_lead[name] = measure_lead(t_waves[name], sampling_rate)
             continue
         reason = T_WAVE_FINDER_FAILED if t_waves is None else NO_T_WAVE_FOUND
-        empty = {"j_point_to_t_end_ms": None, "qt_ms": None, "t_wave_area_mv_ms": None}
+        empty = {"j_point_to_t_end_ms": None, "qt_ms": None, "qtc_ms": None, "t_wave_area_mv_ms": None}
         per_lead[name] = {**empty, "missing": {measurement: reason for measurement in empty}}
-    return {"leads": per_lead, "qtc_ms": None}
+
+    rr_ms = next((t["rr_ms"] for t in (t_waves or {}).values() if t.get("rr_ms") is not None), None)
+    return {"leads": per_lead, "qtc_ms": summary_qtc_ms(per_lead), "rr_ms": rr_ms}
